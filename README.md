@@ -2,6 +2,12 @@
 
 Inspect how gold enters and leaves a game, trace transfers between accounts and investigate unusual activity. You can explore a simulated multiplayer market, import your own transaction log or analyze a [Zeronom Battle](https://github.com/ARYANSINGHR4T2/zeronom-battle) wallet.
 
+[Download the dashboard](https://github.com/ARYANSINGHR4T2/ai-driven-game-economy-optimizer-bot/archive/refs/heads/main.zip) · [Analysis code](app/analytics) · [Tests](tests)
+
+![In this simulation, seven-day inflation rises from 10.3% to 21.8% as bot share increases from 0% to 20%.](scripts/simulation.svg)
+
+The default 5% scenario produces 13.6% inflation. These are simulated prices. Reproduce the figure with `node scripts/chart.cjs` or change the assumptions in the dashboard.
+
 ## Try the dashboard
 
 Download this repository, extract it and open [web/index.html](web/index.html) in a browser. Keep the files in `web/` together. The dashboard runs without a build step. Files selected with **Import CSV** are processed in the current browser tab. Use anonymized IDs.
