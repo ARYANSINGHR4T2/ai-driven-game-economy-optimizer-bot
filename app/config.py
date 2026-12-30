@@ -4,9 +4,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_name: str = "AI-Driven Game Economy Optimizer"
+    app_name: str = "Game Economy Monitor"
     database_url: str = "sqlite:///./game_economy.db"
-    anomaly_contamination: float = 0.08
     inflation_alert_threshold: float = 0.18
     api_base_url: str = "http://127.0.0.1:8000"
 

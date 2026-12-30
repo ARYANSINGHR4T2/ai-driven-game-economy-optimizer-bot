@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timezone, timedelta
 
 import numpy as np
 import pandas as pd
@@ -31,23 +31,26 @@ def economy_metrics(db: Session) -> dict:
             "net_money_supply": 0,
             "marketplace_velocity": 0,
             "wealth_gini": 0,
-            "inflation_7d": 0,
+            "inflation_7d": None,
             "active_players": 0,
         }
 
-    generated = df.loc[df["amount"] > 0, "amount"].sum()
-    sunk = -df.loc[df["amount"] < 0, "amount"].sum()
+    generated = df.loc[df.event_type.isin(["quest_reward", "loot_drop", "bot_farm"]), "amount"].sum()
+    sunk = -df.loc[df.event_type.isin(["repair", "crafting_fee", "auction_tax"]), "amount"].sum()
     market_volume = df.loc[df["event_type"].isin(["market_buy", "market_sell"]), "amount"].abs().sum()
     balances = df.groupby("player_id")["amount"].sum()
+    incoming = df.groupby("counterparty_id")["amount"].sum()
+    balances = balances.subtract(incoming, fill_value=0)
     supply = float(generated - sunk)
 
+    inflation = inflation_rate(db)
     return {
         "total_currency_generated": round(float(generated), 2),
         "total_currency_sunk": round(float(sunk), 2),
         "net_money_supply": round(supply, 2),
         "marketplace_velocity": round(float(market_volume / max(abs(supply), 1)), 3),
         "wealth_gini": round(gini(balances), 3),
-        "inflation_7d": round(inflation_rate(db, days=7), 3),
+        "inflation_7d": round(inflation, 5) if inflation is not None else None,
         "active_players": int(df["player_id"].nunique()),
     }
 
@@ -56,6 +59,7 @@ def resource_metrics(db: Session) -> list[dict]:
     df = transactions_frame(db, days=30)
     if df.empty:
         return []
+    df = df[df.event_type.isin(["quest_reward", "loot_drop", "bot_farm", "repair", "crafting_fee", "auction_tax"])]
     grouped = df.groupby("resource")
     rows = []
     for resource, item in grouped:
@@ -65,32 +69,33 @@ def resource_metrics(db: Session) -> list[dict]:
     return rows
 
 
-def inflation_rate(db: Session, days: int = 7) -> float:
-    cutoff = datetime.utcnow() - timedelta(days=days)
-    stmt = select(MarketSnapshot).where(MarketSnapshot.created_at >= cutoff)
-    rows = db.scalars(stmt).all()
-    if not rows:
-        return 0.0
-    df = pd.DataFrame(
-        {
-            "resource": row.resource,
-            "median_price": row.median_price,
-            "created_at": row.created_at,
-        }
-        for row in rows
+def inflation_rate(db: Session, days: int = 7) -> float | None:
+    # Compare executed prices on identical calendar dates. A missing side is unknown.
+    from collections import defaultdict
+    from statistics import median
+    from sqlalchemy import func
+    from app.db.models import Transaction
+
+    end = db.scalar(select(func.max(Transaction.created_at)))
+    if end is None or end < datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30):
+        return None
+    last = end.date()
+    first = last - timedelta(days=days)
+    prices = defaultdict(lambda: defaultdict(list))
+    statement = select(Transaction).where(
+        Transaction.event_type.in_(["market_buy", "market_sell"]),
+        Transaction.created_at >= datetime.combine(first, datetime.min.time()),
+        Transaction.quantity > 0,
     )
-    rates = []
-    for _, item in df.groupby("resource"):
-        ordered = item.sort_values("created_at")
-        first = ordered["median_price"].iloc[0]
-        last = ordered["median_price"].iloc[-1]
-        if first > 0:
-            rates.append((last - first) / first)
-    return float(np.mean(rates)) if rates else 0.0
+    for tx in db.scalars(statement):
+        prices[tx.resource][tx.created_at.date()].append(abs(tx.amount)/tx.quantity)
+    rates = [median(v[last])/median(v[first])-1 for v in prices.values()
+             if first in v and last in v and median(v[first]) > 0]
+    return float(np.mean(rates)) if rates else None
 
 
 def market_alerts(db: Session) -> list[dict]:
-    cutoff = datetime.utcnow() - timedelta(days=14)
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=14)
     rows = db.scalars(select(MarketSnapshot).where(MarketSnapshot.created_at >= cutoff)).all()
     if not rows:
         return []

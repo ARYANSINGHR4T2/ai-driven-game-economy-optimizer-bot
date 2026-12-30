@@ -1,8 +1,16 @@
-from fastapi import Depends, FastAPI, HTTPException
+import csv
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.analytics.anomaly import score_players
+from app.analytics.ledger import LIMIT, read_csv, report
 from app.analytics.economy import economy_metrics, market_alerts, resource_metrics
 from app.analytics.features import player_feature_frame
 from app.db.models import Player
@@ -19,12 +27,13 @@ from app.schemas import (
 from app.services.simulator import seed_economy
 
 
-app = FastAPI(title="AI-Driven Game Economy Optimizer", version="0.1.0")
-
-
-@app.on_event("startup")
-def startup() -> None:
+@asynccontextmanager
+async def lifespan(_: FastAPI):
     init_db()
+    yield
+
+
+app = FastAPI(title="Game Economy Monitor", version="1.0.0", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -35,7 +44,10 @@ def health(db: Session = Depends(get_db)) -> dict[str, str]:
 
 @app.post("/seed", response_model=SeedResponse)
 def seed(payload: SeedRequest, db: Session = Depends(get_db)) -> SeedResponse:
-    stats = seed_economy(db, players=payload.players, days=payload.days, reset=payload.reset)
+    try:
+        stats = seed_economy(db, **payload.model_dump())
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return SeedResponse(**stats.__dict__)
 
 
@@ -60,7 +72,7 @@ def suspicious_players(limit: int = 25, db: Session = Depends(get_db)) -> list[S
     if features.empty:
         return []
     rows = []
-    for _, row in features.head(limit).iterrows():
+    for _, row in features.loc[features["review"]].head(max(0, min(limit, 500))).iterrows():
         rows.append(
             SuspiciousPlayer(
                 player_id=int(row["player_id"]),
@@ -83,7 +95,7 @@ def player_detail(player_id: int, db: Session = Depends(get_db)) -> PlayerDetail
         raise HTTPException(status_code=404, detail="Player not found")
 
     features = score_players(player_feature_frame(db))
-    row = features.loc[features["player_id"] == player_id]
+    row = features if features.empty else features.loc[features["player_id"] == player_id]
     if row.empty:
         return PlayerDetail(
             player_id=player.id,
@@ -106,3 +118,22 @@ def player_detail(player_id: int, db: Session = Depends(get_db)) -> PlayerDetail
         flags=list(record["flags"]),
         bot_risk_score=float(record["bot_risk_score"]),
     )
+
+@app.post("/analyze")
+async def analyze(request: Request) -> dict:
+    """Analyze a text/csv body in memory, independently of the demo DB."""
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "text/csv":
+        raise HTTPException(status_code=415, detail="Send the raw file as text/csv")
+    data = bytearray()
+    async for part in request.stream():
+        if len(data) + len(part) > LIMIT:
+            raise HTTPException(status_code=413, detail="Limit is 12 MB")
+        data.extend(part)
+    try:
+        events = await run_in_threadpool(read_csv, bytes(data))
+    except (csv.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid ledger. Check headers, date, amounts and recipients.") from exc
+    return await run_in_threadpool(report, events)
+
+
+app.mount("/monitor", StaticFiles(directory=Path(__file__).resolve().parents[1] / "web", html=True), name="monitor")

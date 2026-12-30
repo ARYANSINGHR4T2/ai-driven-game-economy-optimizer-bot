@@ -9,7 +9,7 @@ class EconomyMetrics(BaseModel):
     net_money_supply: float
     marketplace_velocity: float
     wealth_gini: float
-    inflation_7d: float
+    inflation_7d: float | None
     active_players: int
 
 
@@ -54,6 +54,8 @@ class SeedRequest(BaseModel):
     players: int = 500
     days: int = 21
     reset: bool = True
+    bot_share: float = 0.05
+    reward: float = 1.0
 
 
 class SeedResponse(BaseModel):

@@ -1,74 +1,81 @@
-# AI-Driven Game Economy Optimizer & Bot Predictor
+# Game Economy Monitor
 
-I built this over a few weekends after arguing with an old MMO guild about who was farming gold with bots and why prices kept spiking out of nowhere. It's a backend that simulates a small in-game economy and then tries to flag the accounts that look like bots, plus catch inflation before it wrecks the market.
+Inspect how gold enters and leaves a game, trace transfers between accounts and investigate unusual activity. You can explore a simulated multiplayer market, import your own transaction log or analyze a [Zeronom Battle](https://github.com/ARYANSINGHR4T2/zeronom-battle) wallet.
 
-It's not hooked up to a real game - everything is simulated (random players, trades, farming behavior) so I could test the analytics without needing an actual live economy to pull data from.
+## Try the dashboard
 
-## What's actually in here
+Download this repository, extract it and open [web/index.html](web/index.html) in a browser. Keep the files in `web/` together. The dashboard runs without a build step. Files selected with **Import CSV** are processed in the current browser tab. Use anonymized IDs.
 
-- A FastAPI backend that stores everything in a database (SQLite by default so you don't have to set up Postgres just to try it, but Postgres works fine too if you swap the connection string)
-- A simulator that generates fake players - casuals, traders, whales, and a chunk of "bot farm" accounts that behave differently on purpose
-- Anomaly detection with scikit-learn (Isolation Forest) plus a few manual rule-based flags I added because the model alone missed some obvious cases
-- A Streamlit dashboard so I could actually look at charts instead of staring at JSON responses all day
+- **Simulation** generates 21 days of activity for 500 accounts. Change the reward multiplier, bot share or crystal scarcity and run it again. Export the events for independent analysis.
+- **Import CSV** includes an example file. Click an account to see its review signals, the amounts it sends and any concentrated recipients. Select a linked account to investigate the other side.
+- **Zeronom** accepts a CSV from the in-game gold balance. The portfolio version can read the current game save on the same origin. This is a single-player wallet without a player market or verified bot labels.
 
-## Running it locally
+## Reading the numbers
 
-I used PowerShell for all of this since I'm on Windows - adjust if you're on something else:
+Each earn event creates gold and each spend event removes it. Player gifts and purchases move currency between wallets without changing the total. The graph shows net issuance over the supplied history. When the file only covers one day, it plots successive events.
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-python scripts\seed_demo.py --players 500 --days 21
-uvicorn app.main:app --reload
+The simulation raises bids as circulating gold per player increases. Crystal scarcity adds a separate price shock. Trades are filled only when the buyer can pay. For each item that traded on the final UTC date and exactly seven days earlier, the monitor compares the median unit prices. Seven-day inflation is the equal-weight average of those changes. Insufficient trade history produces a missing value.
+
+Account review covers the last 14 calendar days. The rules look for these signals.
+
+- Activity across at least 19 distinct hours on two or more UTC days.
+- At least 24 rewards at regular intervals, with average spacing at most an hour and a coefficient of variation below 0.12.
+- At least four transfers to the same account, representing 80% or more of outgoing gift value and at least half of earned gold.
+- Three or more accounts sending concentrated transfers to the same recipient.
+
+Two signals, or a recipient matching the last rule, put an account in the review queue. A 160-tree Isolation Forest helps order cases within each evidence level when there are at least ten accounts. Anomaly scores measure unusual activity. They are not probabilities of cheating. Review the actual gameplay context before taking action.
+
+Reference labels are excluded from scoring. In the default browser simulation, 23 of 25 planted bots enter the queue, 2 are missed and 5 human accounts are also flagged. Precision is 82.1% and recall is 92%. This measures the rules on a deterministic synthetic scenario. It does **not** establish real-world accuracy. The two simulators use different random generators. To compare the browser with Python, analyze the same exported file in both.
+
+## Transaction format
+
+Use one event per row in a UTF-8 CSV file. Required columns are `timestamp`, `player`, `type` and `amount`.
+
+```csv
+timestamp,player,type,amount,counterparty,item,quantity,label
+2026-01-01T08:00:00Z,P01,earn,200,,Quest,,
+2026-01-01T09:00:00Z,P01,trade,10,P02,Iron,2,
+2026-01-02T15:00:00Z,P01,transfer,40,P03,,,
+2026-01-03T06:00:00Z,P02,spend,5,,Repair,,
+2026-01-08T09:00:00Z,P01,trade,12,P02,Iron,2,
 ```
 
-Then in a second terminal:
+- Use UTC timestamps ending in `Z` with up to three fractional digits. Amounts must be positive with at most seven integer digits and two decimal places.
+- For `trade`, the buyer pays `amount` for the entire quantity. Include a seller in `counterparty`, an item name and a positive whole quantity up to 999999. For `transfer`, enter the sender and recipient. Record each exchange only once.
+- The optional `label` refers to the initiating player. Use 1 for a verified bot, 0 for a verified human or blank for unknown. Missing labels are excluded from evaluation.
+- Use up to 48 ASCII characters per ID or item, beginning with a letter, digit or underscore. Spaces, periods, @, hyphens and colons are allowed after the initial character. Limits are 12 MB, 125,000 rows, 5,000 accounts and 100 traded items.
 
-```powershell
-streamlit run dashboard\streamlit_app.py
+## Local Python API
+
+Tested with Python 3.12. In a virtual environment, run the following from the repository root.
+
+```sh
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-API docs show up at http://127.0.0.1:8000/docs once it's running.
+Visit [the interactive monitor](http://127.0.0.1:8000/monitor/) or [the API docs](http://127.0.0.1:8000/docs). To submit a ledger directly to Python, use a raw CSV request. The API analyzes it in memory independently of the demo database.
 
-## Using Postgres instead of SQLite
-
-By default it just writes to a local `game_economy.db` file so there's nothing to configure. If you want Postgres instead:
-
-```powershell
-$env:DATABASE_URL="postgresql+psycopg://game_ops:password@localhost:5432/game_economy"
-python scripts\seed_demo.py
-uvicorn app.main:app --reload
+```sh
+curl --fail --header 'Content-Type: text/csv' --data-binary @zeronom-ledger.csv http://127.0.0.1:8000/analyze
 ```
 
-## Endpoints
+For the separate database-backed simulation, run `python -m streamlit run dashboard/streamlit_app.py` in another terminal. Choose **Seed demo economy** to populate the demo. SQLite is the default. Set `DATABASE_URL` for a dedicated PostgreSQL demo database. **Seeding with reset enabled replaces existing demo rows.** Keep this unauthenticated API on localhost.
 
-- `GET /health` - checks the DB connection is alive
-- `POST /seed` - wipes and regenerates a fresh simulated economy
-- `GET /metrics/economy` - money supply, inflation, velocity, wealth concentration (Gini)
-- `GET /metrics/resources` - how much of each resource is being generated vs sunk
-- `GET /market/alerts` - flags weird price/volume spikes
-- `GET /players/suspicious` - ranked list of accounts most likely to be bots
-- `GET /players/{player_id}` - single player breakdown
+| Route | Purpose |
+| --- | --- |
+| GET /health | Test database connectivity |
+| POST /analyze | Analyze an independent CSV file |
+| POST /seed | Generate synthetic data with optional bot_share (0–0.2) and reward (0.5–1.8) |
+| GET /metrics/economy | Currency, volume, inequality and seven-day inflation |
+| GET /metrics/resources | Gold issued and removed by the game |
+| GET /market/alerts | Price and quantity spikes |
+| GET /players/suspicious | Accounts requiring review, possibly none |
+| GET /players/{player_id} | Activity and evidence for one player |
 
-## Layout
+The older `bot_risk_score` field is retained for API compatibility and contains anomaly score × 100. The CSV endpoint uses the raw score or null for small groups. Browser and scikit-learn implementations can produce different orderings.
 
-```text
-app/
-  analytics/       bot detection + economy math
-  db/               models and session handling
-  services/         the simulator that fakes the economy
-  main.py           FastAPI routes
-dashboard/          Streamlit charts
-scripts/             CLI seeding script
-tests/               a couple of sanity checks, not full coverage
-```
+## Checks
 
-## Stuff I still want to fix
+Run `python -m pytest -q` and `node --test tests/ledger.cjs`. Tests cover money conservation, matched prices, invalid uploads, date boundaries, concentrated transfers, zero bots, withheld labels and isolation of uploaded logs from the seeded database.
 
-- The bot detection is honestly still pretty rough - it catches obvious farming patterns but a smarter bot would probably slip through. I want to try adding time-of-day / session-length features at some point.
-- No auth on the API at all right now, it's just for local testing.
-- The dashboard could use loading states - right now it just kind of blanks out while it fetches.
-- Tests only cover the happy path.
-
-Started this mostly to see how anomaly detection actually holds up on synthetic data before trying it on something real. Feedback and issues welcome!
